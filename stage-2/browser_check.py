@@ -34,6 +34,18 @@ def verify(service):
         page.goto(origin + "/dashboard")
         test = page.get_by_test_id
         expect(test("summary-risk")).to_be_hidden()
+        visible = page.locator('[data-testid^="summary-"]:visible, [data-testid^="exposure-"]:visible')
+
+        def check_locked():
+            before = len(urls)
+            test("dashboard-refresh").evaluate("button => button.click()")
+            page.wait_for_load_state("networkidle")
+            expect(visible).to_have_count(0, timeout=500)
+            expect(test("dashboard-refresh")).to_be_disabled()
+            assert len(urls) == before
+
+        test("dashboard-token").fill("o")
+        check_locked()
         test("dashboard-token").fill("red")
         test("dashboard-open").click()
         expect(test("dashboard-error")).to_be_visible()
@@ -58,6 +70,10 @@ def verify(service):
         expect(test("exposure-d/a53-state")).to_have_text("overdue")
         expect(test("exposures-ecosystem")).to_have_value("heron")
         expect(test("dashboard-token")).to_have_value("o")
+        test("dashboard-token").fill("wrong")
+        check_locked()
+        test("dashboard-token").fill("o")
+        check_locked()
         test("dashboard-token").fill("wrong")
         test("dashboard-open").click()
         expect(test("dashboard-error")).to_be_visible()

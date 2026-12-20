@@ -23,7 +23,8 @@ label{font-size:14px;font-weight:600}
 input,select,button{font:inherit;padding:11px 15px;border-radius:8px;border:1px solid #bcccca;background:white;color:inherit}
 input{flex:1;min-width:130px}
 button{font-weight:600;cursor:pointer}
-button:hover{background:#edf6f4}
+button:disabled{cursor:not-allowed;opacity:.5}
+button:enabled:hover{background:#edf6f4}
 button.primary{background:#086957;color:white;border-color:#086957}
 button.primary:hover{background:#065145}
 :focus-visible{outline:3px solid #4aa99d;outline-offset:3px}
@@ -66,7 +67,7 @@ tbody tr:hover{background:#f7fbfa}
 <label for="token">Ops token</label>
 <input id="token" type="password" autocomplete="off" placeholder="Enter your operations token" data-testid="dashboard-token">
 <button class="primary" data-testid="dashboard-open">Open fleet</button>
-<button type="button" id="refresh" data-testid="dashboard-refresh">Refresh</button>
+<button type="button" id="refresh" disabled data-testid="dashboard-refresh">Refresh</button>
 </form>
 <p role="alert" id="error" data-testid="dashboard-error" hidden></p>
 <div id="fleet" hidden>
@@ -110,6 +111,12 @@ function row(exposure) {
             node('td', version, id+'-version'), node('td', fix_by, id+'-due'), cell);
   return tr;
 }
+function setOpen(open) {
+  fleet.hidden = !open;
+  byId('refresh').disabled = !open;
+  filter.disabled = !open;
+}
+setOpen(false);
 async function load() {
   const request = ++generation;
   const headers = {Authorization:'Bearer '+token.value};
@@ -134,10 +141,10 @@ async function load() {
     byId('rows').replaceChildren(...page.exposures.map(row));
     byId('empty').hidden = page.exposures.length !== 0;
     byId('count').textContent = page.has_more ? 'Showing the first 50 results' : page.exposures.length+' shown';
-    fleet.hidden = false;
+    setOpen(true);
   } catch (failure) {
     if (request !== generation) return;
-    fleet.hidden = true;
+    setOpen(false);
     error.textContent = failure.message;
     error.hidden = false;
   } finally {
@@ -146,11 +153,14 @@ async function load() {
 }
 token.oninput = () => {
   ++generation;
-  fleet.hidden = error.hidden = true;
+  setOpen(false);
+  error.hidden = true;
   byId('access').removeAttribute('aria-busy');
 };
 byId('access').onsubmit = event => {event.preventDefault(); load();};
-byId('refresh').onclick = filter.onchange = load;
+byId('refresh').onclick = filter.onchange = () => {
+  if (!fleet.hidden) load();
+};
 </script>
 </body>
 </html>
