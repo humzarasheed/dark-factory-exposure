@@ -19,6 +19,7 @@ def grace(severity):
 class Fleet:
     def __init__(self, seed):
         self.day = 0
+        self._summary = None
         self.credentials = {(r, None): seed[r + "_token"] for r in ("feed", "scanner", "ops")}
         self.credentials.update({("team", t["team_id"]): t["token"] for t in seed["teams"]})
         self.callers = {token: caller for caller, token in self.credentials.items()}
@@ -46,6 +47,9 @@ class Fleet:
         day = body["day"]
         require(day >= self.day, 409, "stale_time")
         reply = getattr(self, action)(target, body)
+        # Invalidate after success even on the same day. Reads and mutations
+        # hold the service lock, so concurrent readers share one calculation.
+        self._summary = None
         self.day = day
         return reply
 
@@ -144,6 +148,11 @@ class Fleet:
         return dict(exposures=rows, has_more=False)
 
     def summary(self):
+        if self._summary is None:
+            self._summary = self._calculate_summary()
+        return self._summary
+
+    def _calculate_summary(self):
         count = overdue = exploited = risk = 0
         for dep, dates in self.opened.items():
             criticality = self.deployments[dep]["criticality"]

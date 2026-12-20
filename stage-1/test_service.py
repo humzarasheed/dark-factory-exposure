@@ -112,6 +112,21 @@ class TestAPI(unittest.TestCase):
         self.scan(7, plan["upgrades"][0]["version"])
         self.assertEqual(self.call("/summary")["risk"], 0)
 
+    def test_summary_invalidation(self):
+        self.release("1.0.0")
+        self.scan(0, "1.0.0")
+        self.assertEqual(self.call("/summary")["risk"], 0)
+        self.advisory("a", None)
+        self.assertEqual(self.call("/summary")["risk"], 270)
+        self.call("/advisories/a/exploited", dict(day=0), "f")
+        self.assertEqual(self.call("/summary")["risk"], 2700)
+        self.call(CHANGE, dict(day=0, criticality=1))
+        self.assertEqual(self.call("/summary")["risk"], 900)
+        self.call("/plans", dict(day=8, slots=0), status=201)
+        self.assertEqual(self.call("/summary")["risk"], 4500)
+        self.scan(8, None)
+        self.assertEqual(self.call("/summary")["risk"], 0)
+
     def test_concurrent_plan(self):
         def plan(i):
             return self.api.request("POST", "/plans", "o", str(i % 5), b'{"day":1,"slots":0}')

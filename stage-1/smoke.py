@@ -3,6 +3,7 @@ import http.client
 import json
 import subprocess
 import time
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from test_service import SEED
@@ -12,9 +13,9 @@ def docker(*args):
     return subprocess.check_output(["docker", *args], text=True).strip()
 
 
-def call(path, body=None, key="x"):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
-    headers = {"Authorization": "Bearer f", "Idempotency-Key": key}
+def call(path, body=None, key="x", token="f", timeout=1):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    headers = {"Authorization": f"Bearer {token}", "Idempotency-Key": key}
     try:
         conn.request("GET" if body is None else "POST", path,
                      json.dumps(body) if body is not None else None, headers)
@@ -42,6 +43,36 @@ def write(i):
     return call("/releases", dict(package="p", version=f"1.0.{i}", day=1), str(i))
 
 
+def summary_load():
+    deployments = [dict(SEED["deployments"][0], deployment_id=str(i)) for i in range(300)]
+    assert call("/_test/reset", dict(SEED, deployments=deployments))[0] == 204
+    assert write(0)[0] == 201
+    for dep in deployments:
+        name = dep["deployment_id"]
+        body = dict(day=1, packages=[dict(package="p", version="1.0.0")])
+        assert call(f"/deployments/{name}/scans", body, name, "s")[0] == 200
+    for i in range(600):
+        adv = dict(advisory_id=str(i), day=1, package="p", severity=90, likelihood=0,
+                   ranges=[dict(introduced=None, fixed=None)])
+        assert call("/advisories", adv, f"adv{i}")[0] == 201
+
+    barrier = threading.Barrier(50, timeout=10)
+
+    def read(_):
+        barrier.wait()
+        start = time.perf_counter()
+        status, data = call("/summary", token="o", timeout=10)
+        elapsed = time.perf_counter() - start
+        assert status == 200 and json.loads(data) == dict(
+            day=1, open_exposures=180000, overdue=0, exploited_open=0, risk=48600000)
+        return elapsed
+
+    with ThreadPoolExecutor(50) as pool:
+        times = sorted(pool.map(read, range(50)))
+    print(f"50 summaries, max {times[-1]:.3f}s, over 1s {sum(t > 1 for t in times)}")
+    assert times[-1] <= 1
+
+
 if __name__ == "__main__":
     cid = docker("run", "-d", "--cpus=2", "--memory=3g", "-p", "127.0.0.1::8015",
                  "-e", "PORT=8015", "exposure-stage1-local")
@@ -62,5 +93,6 @@ if __name__ == "__main__":
         assert call("/_test/import", json.loads(snapshot[1]))[0] == 204
         assert write(49) == results[49]
         print("Crash recovery and transfer passed")
+        summary_load()
     finally:
         docker("rm", "-f", cid)
