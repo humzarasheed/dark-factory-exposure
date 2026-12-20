@@ -1,7 +1,7 @@
 """Effective-time scans, advisory revisions and knowledge cutoffs."""
 import re
 from bisect import bisect_left, insort
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from functools import lru_cache
 from urllib.parse import parse_qs
 
@@ -59,6 +59,9 @@ class History:
         self.sequence = 0
         self.settings = {d: [(0, record.copy())] for d, record in fleet.deployments.items()}
         self.scans = defaultdict(list)
+        self.late = defaultdict(list)
+        self.revision_moments = []
+        self.checkpoints = OrderedDict()
         self.revisions = defaultdict(list)
         self.by_package = defaultdict(list)
         self.coverage = defaultdict(dict)
@@ -81,6 +84,7 @@ class History:
         aid = adv["advisory_id"]
         pkg = package_key(adv)
         self.ids[fleet.bits[aid]] = aid
+        self.revision_moments.append((day, self.sequence))
         self.revisions[aid].append((day, adv))
         self.by_package[pkg].append(((day, self.sequence), fleet.bits[aid], adv))
         self.coverage.pop(pkg, None)
@@ -98,6 +102,7 @@ class History:
         learned = max(day, fleet.day)
         insort(self.scans[dep], ((day, self.sequence), learned, items))
         if day < learned:
+            self.late[dep].append((learned, self.sequence))
             self.correction(day)
 
     def deployment_at(self, fleet, dep, query):
@@ -143,29 +148,61 @@ class History:
             previous = retained
         return tuple(previous.items())
 
-    def groups(self, dep, day, known, ecosystem=None):
-        # For each scan interval, apply its initial coverage and every
-        # subsequent revision before the next scan. Keep continuous openings.
-        scans = [s for s in self.scans[dep] if s[0][0] <= day and s[1] <= known]
+    def _covered(self, inventory, prior, moment, end):
+        """Apply initial coverage at moment, followed by revisions before end."""
         groups = {}
-        inventory = {}
-        for i, (moment, _, items) in enumerate(scans):
-            end = scans[i+1][0] if i+1 < len(scans) else (day+1, 0)
-            inventory = {package_key(item): item["version"] for item in items}
-            fresh = {}
-            for pkg, spelling in inventory.items():
-                if ecosystem and pkg[0] != ecosystem:
-                    continue
-                v = version(pkg[0], spelling)
-                changes = self.masks(pkg, v)
-                if not changes:
-                    continue
+        for pkg, spelling in inventory.items():
+            if pkg not in self.by_package:
+                continue
+            v = version(pkg[0], spelling)
+            changes = self.masks(pkg, v)
+            if changes:
                 start = bisect_left(changes, (moment,))
                 stop = bisect_left(changes, (end,))
-                updated = self.advance(pkg, v, moment[0], start, stop, groups.get(pkg, ()))
+                updated = self.advance(pkg, v, moment[0], start, stop, prior.get(pkg, ()))
                 if updated:
-                    fresh[pkg] = updated
-            groups = fresh
+                    groups[pkg] = updated
+        return groups
+
+    def _through(self, inventory, groups, moment, end):
+        i = bisect_left(self.revision_moments, moment)
+        if i == len(self.revision_moments) or self.revision_moments[i] >= end:
+            return groups
+        return self._covered(inventory, groups, moment, end)
+
+    def groups(self, dep, day, known, ecosystem=None):
+        # Scan sequence numbers are globally unique. A late arrival can change
+        # an earlier prefix, so include the number of visible late scans too.
+        epoch = bisect_left(self.late[dep], (known + 1,))
+        scans = self.scans[dep]
+        stop = bisect_left(scans, ((day + 1,),))
+        pending = []
+        inventory, groups, last = {}, {}, None
+        for i in range(stop - 1, -1, -1):
+            moment, learned, items = scans[i]
+            if learned > known:
+                continue
+            key = moment[1], epoch
+            if key in self.checkpoints:
+                self.checkpoints.move_to_end(key)
+                inventory, groups = self.checkpoints[key]
+                last = moment
+                break
+            pending.append((key, moment, items))
+
+        for key, moment, items in reversed(pending):
+            if last is not None:
+                groups = self._through(inventory, groups, last, moment)
+            inventory = {package_key(item): item["version"] for item in items}
+            groups = self._covered(inventory, groups, moment, moment)
+            self.checkpoints[key] = inventory, groups
+            if len(self.checkpoints) > 4096:
+                self.checkpoints.popitem(last=False)
+            last = moment
+        if last is not None:
+            groups = self._through(inventory, groups, last, (day + 1, 0))
+        if ecosystem:
+            groups = {pkg: values for pkg, values in groups.items() if pkg[0] == ecosystem}
         return inventory, groups
 
     def reconstruct(self, dep, day, known, ecosystem=None):

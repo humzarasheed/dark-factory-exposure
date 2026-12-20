@@ -131,3 +131,23 @@ class Temporal(unittest.TestCase):
         self.call("/exposures?as_of=1&known=10")
         _,token,key,body,_ = json.loads(events[-2])
         self.assertEqual(self.call("/advisories", body, token, 201, key), {"advisory":old})
+
+    def test_cached_history_separates_late_scans_and_revisions(self):
+        self.scan(5, "1.0.0")
+        self.call(test_service.CHANGE, dict(day=10, criticality=4))
+        self.assertEqual(self.rows("?as_of=7")[0]["opened_day"], 0)
+        self.scan(3, "2.0.0")
+        self.call(test_service.CHANGE, dict(day=11, criticality=5))
+        self.scan(4, "1.0.0")
+        for known, opened in ((11, 4), (9, 0), (10, 5), (11, 4), (9, 0)):
+            query = f"?as_of=9&known={known}"
+            self.assertEqual(self.rows(query)[0]["opened_day"], opened)
+            self.assertEqual(self.call("/summary"+query)["risk"], 1350 if opened == 0 else 270)
+        for day, fixed in ((12, "1.0.0"), (13, "2.0.0")):
+            self.call(ADV+"/amendments", dict(day=day, ranges=[
+                dict(introduced=None, fixed=fixed)]), "f")
+        self.scan(14, "1.0.0")
+        self.call(test_service.CHANGE, dict(day=15, criticality=3))
+        for day in (14, 13, 11, 14):
+            self.assertEqual(self.rows(f"?as_of={day}")[0]["opened_day"], 4 if day == 11 else 13)
+        self.assertEqual(self.rows("?as_of=12"), [])

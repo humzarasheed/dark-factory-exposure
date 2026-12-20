@@ -123,6 +123,41 @@ def summary_load():
     assert max(times) <= 1
 
 
+def inventory_history_load():
+    deployments = [dict(SEED["deployments"][0], deployment_id=str(i)) for i in range(300)]
+    assert call("/_test/reset", dict(SEED, deployments=deployments))[0] == 204
+    packages = [dict(package=f"p{i}", version="1.0.0") for i in range(30)]
+    for i, item in enumerate(packages):
+        assert call("/releases", dict(item, day=0), str(i))[0] == 201
+    for i in range(2, 6):
+        assert call("/releases", dict(day=0, package="p0", version=f"{i}.0.0"), f"v{i}")[0] == 201
+    adv = dict(advisory_id="a", day=0, package="p0", severity=90, likelihood=0,
+               ranges=[dict(introduced=None, fixed=None)])
+    assert call("/advisories", adv, "adv")[0] == 201
+    for day in range(5):
+        packages[0]["version"] = f"{day+1}.0.0"
+        for dep in deployments:
+            name = dep["deployment_id"]
+            assert call(f"/deployments/{name}/scans", dict(day=day, packages=packages),
+                        f"{day}-{name}", "s")[0] == 200
+    assert call("/advisories/a/exploited", dict(day=60, since=0), "flag")[0] == 200
+    barrier = threading.Barrier(50, timeout=10)
+
+    def historical(day):
+        barrier.wait()
+        start = time.perf_counter()
+        status, data = call(f"/summary?as_of={day}", token="o", timeout=10)
+        elapsed = time.perf_counter() - start
+        assert status == 200 and json.loads(data) == dict(
+            day=day, risk=4050000, overdue=300, open_exposures=300, exploited_open=300)
+        return elapsed
+
+    with ThreadPoolExecutor(50) as pool:
+        times = list(pool.map(historical, range(10, 60)))
+    print(f"Changing inventory, max {max(times):.3f}s, over 1s {sum(t > 1 for t in times)}")
+    assert max(times) <= 1
+
+
 if __name__ == "__main__":
     cid = docker("run", "-d", "--cpus=2", "--memory=3g", "-p", "127.0.0.1::8015",
                  "-e", "PORT=8015", "exposure-stage4-local")
@@ -144,5 +179,6 @@ if __name__ == "__main__":
         assert write(49) == results[49]
         print("Crash recovery and transfer passed")
         summary_load()
+        inventory_history_load()
     finally:
         docker("rm", "-f", cid)
