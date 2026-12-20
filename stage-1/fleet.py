@@ -19,7 +19,7 @@ def grace(severity):
 class Fleet:
     def __init__(self, seed):
         self.day = 0
-        self._summary = None
+        self.by_deadline = {}
         self.credentials = {(r, None): seed[r + "_token"] for r in ("feed", "scanner", "ops")}
         self.credentials.update({("team", t["team_id"]): t["token"] for t in seed["teams"]})
         self.callers = {token: caller for caller, token in self.credentials.items()}
@@ -47,9 +47,6 @@ class Fleet:
         day = body["day"]
         require(day >= self.day, 409, "stale_time")
         reply = getattr(self, action)(target, body)
-        # Invalidate after success even on the same day. Reads and mutations
-        # hold the service lock, so concurrent readers share one calculation.
-        self._summary = None
         self.day = day
         return reply
 
@@ -75,12 +72,18 @@ class Fleet:
         for dep, packages in self.inventory.items():
             if pkg in packages and aid in self.matches[pkg][packages[pkg]]:
                 self.opened[dep][aid] = body["day"]
+                self._account(dep, aid, 1)
         return 201, {"advisory": adv}
 
     def exploited(self, aid, body):
         adv = self.bulletins[aid]
         require(adv["exploited_day"] is None, 409, "already_exploited")
+        affected_deps = [d for d, dates in self.opened.items() if aid in dates]
+        for dep in affected_deps:
+            self._account(dep, aid, -1)
         self.bulletins[aid] = dict(adv, exploited_day=body["day"])
+        for dep in affected_deps:
+            self._account(dep, aid, 1)
         return 200, {"advisory": self.bulletins[aid]}
 
     def tokens(self, _, body):
@@ -102,8 +105,12 @@ class Fleet:
             require(v in self.matches.get(pkg, {}), 409, "unknown_release")
             for aid in self.matches[pkg][v]:
                 current[aid] = previous.get(aid, body["day"])
+        for aid in previous.keys() - current.keys():
+            self._account(dep, aid, -1)
         self.inventory[dep] = packages
         self.opened[dep] = current
+        for aid in current.keys() - previous.keys():
+            self._account(dep, aid, 1)
         record = self.deployments[dep]
         record.update(last_scan_day=body["day"],
                       packages=sorted(body["packages"], key=lambda i: i["package"]))
@@ -111,7 +118,14 @@ class Fleet:
 
     def changes(self, dep, body):
         record = self.deployments[dep]
+        reweight = body.get("criticality", record["criticality"]) != record["criticality"]
+        if reweight:
+            for aid in self.opened[dep]:
+                self._account(dep, aid, -1)
         record.update({k: v for k, v in body.items() if k != "day"})
+        if reweight:
+            for aid in self.opened[dep]:
+                self._account(dep, aid, 1)
         return 200, {"deployment": record}
 
     def exposures(self, caller, query):
@@ -147,23 +161,28 @@ class Fleet:
                                  overdue=self.day > deadline))
         return dict(exposures=rows, has_more=False)
 
-    def summary(self):
-        if self._summary is None:
-            self._summary = self._calculate_summary()
-        return self._summary
+    def _account(self, dep, aid, sign):
+        """Remove the old contribution before a change, add the new one after."""
+        adv = self.bulletins[aid]
+        deadline = self.opened[dep][aid] + grace(adv["severity"])
+        flagged = adv["exploited_day"] is not None
+        weight = self.deployments[dep]["criticality"] * adv["severity"] * (10 if flagged else 1)
+        count, exploited, risk = self.by_deadline.get(deadline, (0, 0, 0))
+        if count + sign == 0:
+            del self.by_deadline[deadline]
+        else:
+            self.by_deadline[deadline] = (count + sign, exploited + sign * flagged,
+                                          risk + sign * weight)
 
-    def _calculate_summary(self):
+    def summary(self):
+        # Apply the overdue multiplier at read time, including arbitrary day jumps.
         count = overdue = exploited = risk = 0
-        for dep, dates in self.opened.items():
-            criticality = self.deployments[dep]["criticality"]
-            for aid, opened in dates.items():
-                adv = self.bulletins[aid]
-                late = self.day > opened + grace(adv["severity"])
-                flagged = adv["exploited_day"] is not None
-                count += 1
-                overdue += late
-                exploited += flagged
-                risk += criticality * adv["severity"] * (5 if late else 1) * (10 if flagged else 1)
+        for deadline, (size, flagged, weight) in self.by_deadline.items():
+            late = self.day > deadline
+            count += size
+            overdue += size if late else 0
+            exploited += flagged
+            risk += weight * (5 if late else 1)
         return dict(day=self.day, open_exposures=count, overdue=overdue,
                     exploited_open=exploited, risk=risk)
 

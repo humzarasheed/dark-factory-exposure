@@ -12,7 +12,7 @@ Use `docker start exposure-stage1` to restart the same container. Its writable l
 
 ## Checks
 
-With Python 3.11 or newer, run `python3 -B -m unittest -v`. After building the image, run `python3 -B smoke.py` to test 50 concurrent HTTP writes, forced termination, restart, transfer and 50 simultaneous summary reads over 180,000 open exposures in a disposable container.
+With Python 3.11 or newer, run `python3 -B -m unittest -v`. After building the image, run `python3 -B smoke.py` to test 50 concurrent HTTP writes, forced termination, restart, transfer and 50 simultaneous summary reads followed by alternating criticality changes and reads over 180,000 open exposures in a disposable container.
 
 ## Behavior and limits
 

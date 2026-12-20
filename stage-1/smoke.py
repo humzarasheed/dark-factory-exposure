@@ -72,6 +72,29 @@ def summary_load():
     print(f"50 summaries, max {times[-1]:.3f}s, over 1s {sum(t > 1 for t in times)}")
     assert times[-1] <= 1
 
+    def mixed(i):
+        start = time.perf_counter()
+        if i % 2:
+            status, data = call("/summary", token="o", timeout=10)
+            risk = json.loads(data)["risk"]
+            assert 0 <= risk - 48600000 <= 25 * 54000
+            assert (risk - 48600000) % 54000 == 0
+        else:
+            status, _ = call(f"/deployments/{i // 2}/changes",
+                             dict(day=1, criticality=4), str(i), "o", timeout=10)
+        assert status == 200
+        return time.perf_counter() - start
+
+    with ThreadPoolExecutor(50) as pool:
+        jobs = []
+        for i in range(50):
+            jobs.append(pool.submit(mixed, i))
+            time.sleep(.004)
+        times = [job.result() for job in jobs]
+    assert json.loads(call("/summary", token="o")[1])["risk"] == 48600000 + 25 * 54000
+    print(f"Mixed traffic, max {max(times):.3f}s, over 1s {sum(t > 1 for t in times)}")
+    assert max(times) <= 1
+
 
 if __name__ == "__main__":
     cid = docker("run", "-d", "--cpus=2", "--memory=3g", "-p", "127.0.0.1::8015",

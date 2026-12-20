@@ -127,6 +127,42 @@ class TestAPI(unittest.TestCase):
         self.scan(8, None)
         self.assertEqual(self.call("/summary")["risk"], 0)
 
+    def test_summary_matches_exposure_recount(self):
+        def recount(day):
+            rows = self.call("/exposures")["exposures"]
+            risk = 0
+            for row in rows:
+                dep = self.call("/deployments/" + row["deployment_id"])["deployment"]
+                adv = self.call("/advisories/" + row["advisory_id"])["advisory"]
+                risk += (dep["criticality"] * adv["severity"]
+                         * (10 if row["exploited"] else 1) * (5 if row["overdue"] else 1))
+            self.assertEqual(self.call("/summary"), dict(
+                day=day, open_exposures=len(rows), risk=risk,
+                overdue=sum(r["overdue"] for r in rows),
+                exploited_open=sum(r["exploited"] for r in rows)))
+
+        self.release("1.0.0")
+        self.release("2.0.0")
+        self.scan(0, "1.0.0")
+        for severity in (0, 40, 70, 90, 99):
+            self.advisory(str(severity), "2.0.0" if severity == 90 else None, severity)
+        self.call("/deployments/e/scans", dict(day=1, packages=[
+            dict(package="p", version="1.0.0")]), "s")
+        recount(1)
+        self.call("/advisories/90/exploited", dict(day=8), "f")
+        recount(8)
+        self.call(CHANGE, dict(day=31, criticality=5))
+        recount(31)
+        self.scan(32, "2.0.0")
+        recount(32)
+        self.scan(90, "1.0.0")
+        recount(90)
+        self.scan(180, None)
+        recount(180)
+        self.api.db.close()
+        self.api = Service(self.path)
+        recount(180)
+
     def test_concurrent_plan(self):
         def plan(i):
             return self.api.request("POST", "/plans", "o", str(i % 5), b'{"day":1,"slots":0}')
