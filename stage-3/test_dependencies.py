@@ -142,3 +142,34 @@ class Dependencies(test_service.unittest.TestCase):
         plan = self.plan(7, 11)
         self.assertEqual(len(plan), 11)
         self.assertEqual(plan["d", "j"], "6")
+
+    def test_mandatory_downstream_slot(self):
+        import time
+        children = "abcdefghij"
+        self.release("p")
+        self.release("p", "2", [edge(p, "2") for p in children])
+        for p in children:
+            self.release(p)
+            for v in range(2, 6):
+                self.release(p, str(v), [edge("k", "2")] if p == "j" else [])
+        self.release("k")
+        self.release("k", "2")
+        self.advisory("p")
+        for dep in "de":
+            self.scan("pk" + children, dep=dep)
+        start = time.perf_counter()
+        self.assertEqual(self.plan(0, 11), {})
+        self.assertLess(time.perf_counter() - start, 1)
+        self.assertEqual(len(self.plan(7, 12)), 24)
+
+    def test_avoidable_downstream_slot(self):
+        self.release("p")
+        self.release("p", "2", [edge("a", "2"), edge("b", "2")])
+        for p in "abk":
+            self.release(p)
+            self.release(p, "2")
+        self.release("b", "3", [edge("k", "2")])
+        self.advisory("p")
+        self.scan("pabk")
+        plan = self.plan(0, 3)
+        self.assertEqual(plan, {("d", p): "2" for p in "pab"})

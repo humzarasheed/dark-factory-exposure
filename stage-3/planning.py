@@ -79,6 +79,48 @@ class Deployment:
                 return None
         return needed
 
+    @staticmethod
+    def propagate(pending, viable, shared, remaining):
+        """Expand mandatory neighbors and remove unaffordable choices to a fixed point."""
+        options = {}
+        required = set(pending)
+        while True:
+            for p in required - options.keys():
+                options[p] = list(viable(p))
+                if not options[p]:
+                    return None
+
+            # Every required package consumes a distinct slot on this deployment
+            # unless a compatible target already owns a shared slot elsewhere.
+            minimum = {p: min(cost for _, cost, _ in choices)
+                       for p, choices in options.items()}
+            spare = remaining - sum(minimum.values())
+            if spare < 0:
+                return None
+
+            changed = False
+            downstream = set()
+            for p, choices in options.items():
+                affordable = []
+                common = None
+                for v, cost, forced in choices:
+                    extra = forced - required
+                    if cost - minimum[p] + len(extra - shared) > spare:
+                        continue
+                    affordable.append((v, cost, forced))
+                    common = extra if common is None else common & extra
+                if not affordable:
+                    return None
+                if len(affordable) < len(choices):
+                    options[p] = affordable
+                    changed = True
+                # Branch-specific neighbors remain optional until a version
+                # is chosen. Only their intersection is safe to require now.
+                downstream.update(common)
+            if not changed and not downstream:
+                return options
+            required.update(downstream)
+
     def extend(self, root, preferred, used, shared, budget):
         # Each branch fixes one more package. Every valid completion must
         # change every forced neighbor, so unrelated packages need no search.
@@ -107,11 +149,10 @@ class Deployment:
                 p = next(iter(pending))
                 choices = viable(p)
             else:
-                options = {}
-                for p in pending:
-                    options[p] = list(viable(p))
-                    if not options[p]:
-                        return None
+                options = self.propagate(pending, viable, shared, remaining)
+                if options is None:
+                    return None
+                pending = set(options)
                 p = min(pending, key=lambda k: (len(options[k]), k))
                 choices = options[p]
             for v, cost, forced in choices:
