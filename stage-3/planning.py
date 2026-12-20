@@ -1,4 +1,5 @@
 """Complete a proposed fix by following incompatible edges in both directions."""
+from bisect import bisect_left
 from collections import defaultdict
 
 from validation import package_key, version
@@ -9,8 +10,39 @@ def holds(bounds, number):
     return number is not None and (lo is None or number >= lo) and (hi is None or number < hi)
 
 
+def supported_targets(fleet, current):
+    """Remove releases that cannot work even with unlimited slots."""
+    domains = {p: sorted(v for v in fleet.matches[p]
+                         if v > installed and (p, v) not in fleet.yanked)
+               for p, installed in current.items()}
+
+    def possible(child, bounds):
+        if child not in current:
+            return False
+        if holds(bounds, current[child]):
+            return True
+        values = domains[child]
+        start, end = bounds
+        i = bisect_left(values, start) if start else 0
+        return i < len(values) and (end is None or values[i] < end)
+
+    # Tighten to a fixed point. An unsupported child can in turn rule out
+    # its parents. Cyclic choices survive until the simultaneous search.
+    changed = True
+    while changed:
+        changed = False
+        for p, values in domains.items():
+            allowed = [v for v in values if all(
+                possible(child, bounds)
+                for child, bounds in fleet.requirements.get((p, v), {}).items())]
+            if len(allowed) < len(values):
+                domains[p] = allowed
+                changed = True
+    return {p: tuple(reversed(values)) for p, values in domains.items()}
+
+
 class Deployment:
-    def __init__(self, fleet, dep):
+    def __init__(self, fleet, dep, cache):
         self.fleet = fleet
         self.dep = dep
         self.current = {p: version(p[0], v) for p, v in fleet.inventory[dep].items()}
@@ -19,17 +51,13 @@ class Deployment:
             for child, bounds in fleet.requirements.get((parent, v), {}).items():
                 self.incoming[child][parent] = bounds
         self.fixed = {}
-        self.domains = {}
+        signature = frozenset(self.current.items())
+        if signature not in cache:
+            cache[signature] = supported_targets(fleet, self.current)
+        self.domains = cache[signature]
 
     def slot(self, p, v):
         return p, v, self.dep if p[0] == "plain" else None
-
-    def targets(self, p):
-        if p not in self.domains:
-            self.domains[p] = sorted((v for v in self.fleet.matches[p]
-                                      if v > self.current[p] and (p, v) not in self.fleet.yanked),
-                                     reverse=True)
-        return self.domains[p]
 
     def forced(self, p, v, chosen):
         """An incompatible unchanged neighbor must move. A fixed conflict is final."""
@@ -59,19 +87,34 @@ class Deployment:
                 return chosen
             if len(pending) > remaining + len(shared & pending):
                 return None
-            p = min(pending, key=lambda k: (len(self.targets(k)), k))
-            candidates = self.targets(p)
-            if p == root:
-                active = self.fleet.masks[p][self.current[p]]
-                candidates = [v for v in candidates if active & ~self.fleet.masks[p][v]]
-                candidates.sort(key=lambda v: v != preferred)
-            for v in candidates:
-                cost = int(self.slot(p, v) not in used)
-                if cost > remaining:
-                    continue
-                forced = self.forced(p, v, chosen)
-                if forced is None:
-                    continue
+            # Check every required package before committing to a branch.
+            # Select the smallest remaining domain under the current choices.
+            def viable(p):
+                candidates = self.domains[p]
+                if p == root:
+                    active = self.fleet.masks[p][self.current[p]]
+                    candidates = [v for v in candidates if active & ~self.fleet.masks[p][v]]
+                    candidates.sort(key=lambda v: v != preferred)
+                for v in candidates:
+                    cost = int(self.slot(p, v) not in used)
+                    if cost > remaining:
+                        continue
+                    forced = self.forced(p, v, chosen)
+                    if forced is not None:
+                        yield v, cost, forced
+
+            if len(pending) == 1:
+                p = next(iter(pending))
+                choices = viable(p)
+            else:
+                options = {}
+                for p in pending:
+                    options[p] = list(viable(p))
+                    if not options[p]:
+                        return None
+                p = min(pending, key=lambda k: (len(options[k]), k))
+                choices = options[p]
+            for v, cost, forced in choices:
                 result = visit({**chosen, p: v}, (pending - {p}) | forced, remaining - cost)
                 if result is not None:
                     return result
@@ -82,6 +125,7 @@ class Deployment:
 
 def compatible_plan(fleet, proposals, slots):
     deployments = {}
+    cache = {}
     used = set()
     shared = set()
     upgrades = []
@@ -95,7 +139,7 @@ def compatible_plan(fleet, proposals, slots):
             if len(used) == slots and p not in shared:
                 continue
             if dep not in deployments:
-                deployments[dep] = Deployment(fleet, dep)
+                deployments[dep] = Deployment(fleet, dep, cache)
             state = deployments[dep]
             if p in state.fixed:
                 continue

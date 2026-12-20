@@ -123,3 +123,22 @@ class Dependencies(test_service.unittest.TestCase):
                 dict(package=p, version="1.0.0") for p in "abc"]), "s")
         self.assertEqual(len(self.plan(0, 3)), 3)
         self.assertEqual(len(self.plan(7, 5)), 4)
+
+    def test_wide_bundle_with_impossible_dependency(self):
+        import time
+        children = "abcdefghij"
+        self.release("p")
+        self.release("p", "2", [edge(p, "2") for p in children])
+        for p in children:
+            self.release(p)
+            for v in range(2, 6):
+                self.release(p, str(v), [edge("absent")] if p == "j" else [])
+        self.scan("p" + children)
+        self.advisory("p")
+        start = time.perf_counter()
+        self.assertEqual(self.plan(0, 11), {})
+        self.assertLess(time.perf_counter() - start, 1)
+        self.call("/releases", dict(day=1, ecosystem="heron", package="j", version="6"), "f", 201)
+        plan = self.plan(7, 11)
+        self.assertEqual(len(plan), 11)
+        self.assertEqual(plan["d", "j"], "6")
