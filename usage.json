@@ -1,0 +1,15 @@
+{
+  "workspace": "/Users/hamzarasheed/Projects/hackathons/band-work/result",
+  "sessions": 3,
+  "models": {
+    "gpt-6.3-astra": {
+      "input": 482265,
+      "cache_write": 0,
+      "cache_read": 40234561,
+      "output": 108849,
+      "first": "2026-12-20T11:28:52.945Z",
+      "last": "2026-12-20T12:59:40.645Z",
+      "sessions": 3
+    }
+  }
+}
